@@ -597,7 +597,16 @@ impl Platform for Desktop {
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
+            // 管理线程可能已经不在了（panic 之后它不会再干活，见 virtual_display 的 ALIVE）：
+            // 这里自己启用一次，成功与否都接着等——管理线程还在的话它已经在做了，重复启用无害
+            let _ = tokio::task::spawn_blocking(virtual_display::ensure).await;
             displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
+            if displays.is_empty() {
+                virtual_display::note(format!(
+                    "session {}: still no displays after waiting",
+                    self.session_id
+                ));
+            }
         } else if displays.is_empty() && cfg!(target_os = "macos") {
             // macOS：睡着的显示器可能列不出来（锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
             info!(

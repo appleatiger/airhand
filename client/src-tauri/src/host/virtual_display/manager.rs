@@ -33,11 +33,21 @@ const REARM_GAP: Duration = Duration::from_secs(30);
 const ENABLE_RETRY: Duration = Duration::from_secs(3);
 
 pub(super) fn spawn() {
-    if let Err(e) = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("airhand-virtual-display".into())
-        .spawn(run)
-    {
+        .spawn(|| {
+            // 线程 panic 之后 `running` 会一直是 true、再也不会有人起来干活（会话只能干等），
+            // 所以在这里接着：记一笔，把标志放掉，下一次会话加入时重新起一个
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+                super::note("manager panicked, clearing the running flag");
+                let mut w = HUB.wants.lock().unwrap_or_else(|e| e.into_inner());
+                w.running = false;
+                w.stopping = false;
+            }
+        });
+    if let Err(e) = started {
         warn!("can't start the virtual display manager: {e}");
+        super::note(format!("can't start the manager thread: {e}"));
         let mut w = HUB.wants.lock().unwrap();
         w.running = false;
     }
@@ -49,6 +59,7 @@ fn bump() {
 
 fn run() {
     info!("virtual display manager started");
+    super::note("manager started");
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
@@ -66,7 +77,8 @@ fn run() {
     loop {
         let now = Instant::now();
         let (wants, stopping) = {
-            let w = HUB.wants.lock().unwrap();
+            let mut w = HUB.wants.lock().unwrap();
+            w.beat = Some(now);
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
@@ -144,6 +156,10 @@ fn run() {
                         warn!(
                             "the virtual display is enabled but Windows never brought it back, cycling the device"
                         );
+                        super::note(format!(
+                            "wait: enabled but nothing attached after {:?}, cycling the device",
+                            now.duration_since(since)
+                        ));
                         rearmed_at = Some(now);
                         if let Err(e) = device::set_enabled(false) {
                             warn!("{e:#}");
@@ -169,18 +185,22 @@ fn run() {
                     busy = false;
                 } else {
                     info!(?mode, "enabling the virtual display");
+                    super::note(format!("enable: mode {mode:?}"));
                     if let Err(e) = device::write_settings(mode) {
                         warn!("{e:#}");
+                        super::note(format!("enable: can't write the settings: {e:#}"));
                     }
                     match device::set_enabled(true) {
                         Ok(()) => {
                             enabled_at = Some(now);
                             mode_set = false;
                             enable_retry_at = None;
+                            super::note("enable: ok, waiting for Windows to attach it");
                             bump();
                         }
                         Err(e) => {
                             warn!("{e:#}");
+                            super::note(format!("enable: failed: {e:#}"));
                             enable_retry_at = Some(now + ENABLE_RETRY);
                             if wants.privacy {
                                 fail(crate::host::capture::wire_detail(&e));
@@ -191,13 +211,16 @@ fn run() {
             }
             Step::Disable => {
                 info!("disabling the virtual display");
+                super::note("disable: asked for by the plan");
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
+                        super::note("disable: ok");
                         bump();
                     }
                     Err(e) => {
                         warn!("{e:#}, trying again in a moment");
+                        super::note(format!("disable: failed: {e:#}"));
                         plan.disable_failed(Instant::now());
                     }
                 }

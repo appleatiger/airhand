@@ -78,6 +78,55 @@ const SESSION_LINGER: Duration = Duration::from_secs(30);
 /// 10 秒之后停用再启用一次，见 `manager::REARM_AFTER`，所以留够一次"重新启用"的时间，别急着报"没有显示器"）
 pub const APPEAR_WAIT: Duration = Duration::from_secs(20);
 
+/// 管理线程多久没心跳就当它没了（它闲着的时候 30 秒一轮，见 `manager` 的 `IDLE`）。线程 panic 之后
+/// `running` 会一直是 true，`join` 就不会再起一个，会话只能干等——所以拿心跳兜底
+#[cfg(windows)]
+const ALIVE: Duration = Duration::from_secs(120);
+
+/// 往 `C:\ProgramData\Airhand\VirtualDisplay\agent.log` 记一行。
+///
+/// "断开一会儿再连，对方电脑没有可采集的显示器"这种问题出在服务里，Windows 没有别的地方能看到它
+/// （服务没有事件日志，tracing 的输出也没人收）。只记关键几步，不刷屏；写不了就算了，不影响功能
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn note(msg: impl AsRef<str>) {
+    use std::io::Write;
+    let dir = std::path::Path::new(r"C:\ProgramData\Airhand\VirtualDisplay");
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("agent.log"))
+    else {
+        return;
+    };
+    let _ = writeln!(f, "{} {}", utc_now(), msg.as_ref());
+}
+
+/// `YYYY-MM-DD HH:MM:SSZ`（UTC）。就为日志用，不引时间库
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant 的 civil_from_days
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 /// 一个显示模式：虚拟显示器用和本机主显示器一样的（控制端看到的画面大小不变）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -138,6 +187,8 @@ struct Wanted {
     poked: bool,
     /// 管理线程在运行
     running: bool,
+    /// 管理线程上一轮的心跳：它要是没了（panic 了），`running` 会一直是 true，靠这个发现（见 [`ALIVE`]）
+    beat: Option<Instant>,
     /// 进程要退出了：管理线程恢复原样之后结束
     stopping: bool,
 }
@@ -246,10 +297,23 @@ pub fn join(session_id: u64) -> Lease {
         w.curtain = privacy;
     }
     #[cfg(windows)]
-    if usable && !w.running {
-        w.running = true;
-        w.stopping = false;
-        manager::spawn();
+    {
+        // 线程 panic 之后 `running` 会一直是 true；靠心跳发现它已经没了，重新起一个
+        let alive = w.running && w.beat.is_some_and(|t| t.elapsed() < ALIVE);
+        if usable && !alive {
+            if w.running {
+                note("the manager thread stopped without cleaning up, starting a new one");
+            }
+            w.running = true;
+            w.stopping = false;
+            w.beat = Some(Instant::now());
+            manager::spawn();
+        }
+        note(format!(
+            "session {session_id} joined (usable={usable}, enabled={:?}, manager={})",
+            device::enabled(),
+            w.running
+        ));
     }
     // 补屏、防窥都在 mac 的管理线程上
     #[cfg(target_os = "macos")]
@@ -261,6 +325,43 @@ pub fn join(session_id: u64) -> Lease {
     publish(&w);
     w.poke();
     Lease { session_id }
+}
+
+/// 会话开始时没有显示器：直接启用一次虚拟显示器，不等管理线程（它可能已经没了，见 [`ALIVE`]）。
+/// 已经启用着、或者这台本来就用不了时什么也不做。返回"现在该有画面了"
+pub fn ensure() -> bool {
+    #[cfg(not(windows))]
+    {
+        false
+    }
+    #[cfg(windows)]
+    {
+        if !device::usable() {
+            note("ensure: the virtual display isn't usable in this process");
+            return false;
+        }
+        match device::enabled() {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) => note(format!("ensure: can't read the device state: {e:#}")),
+        }
+        let mode = topology::primary_mode().unwrap_or_default();
+        if let Err(e) = device::write_settings(mode) {
+            note(format!("ensure: can't write the settings: {e:#}"));
+        }
+        match device::set_enabled(true) {
+            Ok(()) => {
+                note("ensure: the virtual display was enabled directly");
+                HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
+                HUB.wants.lock().unwrap().poke();
+                true
+            }
+            Err(e) => {
+                note(format!("ensure: enabling the virtual display failed: {e:#}"));
+                false
+            }
+        }
+    }
 }
 
 impl Lease {

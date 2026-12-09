@@ -64,11 +64,19 @@ const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
 /// 打开防窥的控制端都走了之后，防窥最多再开这么久。平时不到这么久就关了（[`release_privacy`]），这是兜底：
 /// 万一没人叫它，本机的显示器也不会一直黑着、键盘鼠标一直不能用
 const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
-/// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）
-#[cfg(any(windows, target_os = "macos"))]
+/// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）。
+///
+/// Windows 以前是 30 秒：超过这个时间再连就得把停用的设备重新启用，Windows 有时认不回来（桌面上没有这块显示器，
+/// 会话一直报"没有显示器"）。补屏只在没有本机显示器在桌面上时存在，留着它本机的人看不到、不碍事，
+/// 本机的显示器一回到桌面就照旧停用（见 `plan`），所以留久一点，重连时就不用碰设备
+#[cfg(windows)]
+const SESSION_LINGER: Duration = Duration::from_secs(600);
+/// macOS 上补屏的虚拟显示器是照本机显示器建的镜像，撤掉再建很快，照旧只留一会儿
+#[cfg(target_os = "macos")]
 const SESSION_LINGER: Duration = Duration::from_secs(30);
-/// 会话开始时没有显示器：最多等虚拟显示器这么久
-pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
+/// 会话开始时没有显示器：最多等虚拟显示器这么久（启用要几秒；Windows 没认回来时管理线程会在
+/// 10 秒之后停用再启用一次，见 `manager::REARM_AFTER`，所以留够一次"重新启用"的时间，别急着报"没有显示器"）
+pub const APPEAR_WAIT: Duration = Duration::from_secs(20);
 
 /// 一个显示模式：虚拟显示器用和本机主显示器一样的（控制端看到的画面大小不变）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

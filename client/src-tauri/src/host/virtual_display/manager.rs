@@ -25,6 +25,12 @@ const APPEAR: Duration = Duration::from_secs(15);
 const LOOK_TRIES: u32 = 10;
 /// 连着这么多轮都要"只留虚拟显示器"（改不成，或者改完了又被放回去），防窥就算失败
 const MAX_FAILURES: u32 = 4;
+/// 补屏：启用着、Windows 却一直没把它认出来超过这么久，就停用再启用一次（见 [`Step::Wait`] 那里）
+const REARM_AFTER: Duration = Duration::from_secs(10);
+/// 两次"停用再启用"之间至少隔这么久：Windows 处理显示设置要几秒，连着做只会更糟
+const REARM_GAP: Duration = Duration::from_secs(30);
+/// 启用失败之后隔这么久再试：别每 [`BUSY`] 敲一次 SetupAPI
+const ENABLE_RETRY: Duration = Duration::from_secs(3);
 
 pub(super) fn spawn() {
     if let Err(e) = std::thread::Builder::new()
@@ -46,6 +52,10 @@ fn run() {
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
+    // 上次"停用再启用"的时刻（见 [`REARM_GAP`]）
+    let mut rearmed_at: Option<Instant> = None;
+    // 启用失败过：在这之前不再试（见 [`ENABLE_RETRY`]）
+    let mut enable_retry_at: Option<Instant> = None;
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
@@ -126,23 +136,55 @@ fn run() {
                     // 看得出是没出来，还是出来了没认出来（#50）
                     info!("displays: {}", topology::describe());
                     fail("the virtual display didn't show up".into());
+                } else if !wants.privacy && now.duration_since(since) > REARM_AFTER {
+                    // 补屏：设备"启用着"，Windows 却一直没把显示器挂回桌面。断开之后再连时见过这种：
+                    // 设备管理器里是启用状态，桌面上就是没有这块显示器，会话只能一直报"没有显示器"。
+                    // 停用再启用一次（和人在设备管理器里点禁用/启用一样），隔 [`REARM_GAP`] 才做一次
+                    if rearmed_at.is_none_or(|t| now.duration_since(t) >= REARM_GAP) {
+                        warn!(
+                            "the virtual display is enabled but Windows never brought it back, cycling the device"
+                        );
+                        rearmed_at = Some(now);
+                        if let Err(e) = device::set_enabled(false) {
+                            warn!("{e:#}");
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                        match device::set_enabled(true) {
+                            Ok(()) => {
+                                enabled_at = Some(Instant::now());
+                                mode_set = false;
+                                bump();
+                            }
+                            Err(e) => {
+                                warn!("{e:#}");
+                                enable_retry_at = Some(Instant::now() + ENABLE_RETRY);
+                            }
+                        }
+                    }
                 }
             }
             Step::Enable => {
-                info!(?mode, "enabling the virtual display");
-                if let Err(e) = device::write_settings(mode) {
-                    warn!("{e:#}");
-                }
-                match device::set_enabled(true) {
-                    Ok(()) => {
-                        enabled_at = Some(now);
-                        mode_set = false;
-                        bump();
-                    }
-                    Err(e) => {
+                if enable_retry_at.is_some_and(|t| now < t) {
+                    // 刚启用失败过：等一会儿再试，别每 [`BUSY`] 敲一次 SetupAPI
+                    busy = false;
+                } else {
+                    info!(?mode, "enabling the virtual display");
+                    if let Err(e) = device::write_settings(mode) {
                         warn!("{e:#}");
-                        if wants.privacy {
-                            fail(crate::host::capture::wire_detail(&e));
+                    }
+                    match device::set_enabled(true) {
+                        Ok(()) => {
+                            enabled_at = Some(now);
+                            mode_set = false;
+                            enable_retry_at = None;
+                            bump();
+                        }
+                        Err(e) => {
+                            warn!("{e:#}");
+                            enable_retry_at = Some(now + ENABLE_RETRY);
+                            if wants.privacy {
+                                fail(crate::host::capture::wire_detail(&e));
+                            }
                         }
                     }
                 }

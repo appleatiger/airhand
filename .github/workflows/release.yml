@@ -492,6 +492,11 @@ jobs:
     steps:
       # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
       # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
+      # 放在最前面：checkout 默认会清理工作区，跑在下载产物之后会把 dist/ 和 digests/ 删掉
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -589,10 +594,6 @@ jobs:
               "${sources[@]}"
             docker buildx imagetools inspect "$repo:$VERSION"
           done
-
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       # 这个 fork 自己的改动说明（上游的发布说明里没有这一节），放在最前面
       - name: Fork changes

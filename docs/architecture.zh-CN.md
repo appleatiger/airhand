@@ -172,13 +172,15 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 光标形状 | DXGI | NSCursor | XFIXES | — |
 | 光标画进画面（游戏模式） | 桌面复制的硬件光标，只读回光标那一块叠上去（显卡上的画面） | ScreenCaptureKit 的 `showsCursor` | XFIXES 光标图像 + 定时查询指针位置 | — |
 | 视频编码 | Media Foundation 硬件编码，OpenH264 兜底 | VideoToolbox 硬件编码（H.264 / HEVC），OpenH264 兜底 | GStreamer VA-API / NVENC 硬件编码（H.264 / HEVC / AV1），OpenH264 兜底 | MediaCodec（优先硬件编码器） |
-| 输入注入 | SendInput（扫描码；相对移动同真实鼠标） | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
+| 输入注入 | SendInput（扫描码；相对移动同真实鼠标；Caps Lock 按控制端的状态同步） | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
 | 光标隐藏（自动模式改用相对移动） | DXGI + `GetCursorInfo`（拖动、缩放窗口时画进画面里的软件光标不算隐藏） | 检测不到（用游戏模式） | XFIXES（全透明光标） | — |
 | 声音采集 | WASAPI 环回 | ScreenCaptureKit（系统混音） | PulseAudio / PipeWire 的输出监视器 | AudioPlaybackCapture（Android 10+） |
 | 控制端的麦克风 | 经 usbip-win2 插上的 USB 麦克风（见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
 | 剪贴板 | 剪贴板序号检测变化 | NSPasteboard 变化计数 | XFIXES 选择所有者变化通知 | 只能写入（控制端 → 手机） |
 | 剪贴板里的文件（见[剪贴板里的文件](#剪贴板里的文件)） | OLE 虚拟文件（托盘放、托盘读） | 菜单栏接收，本地复制发出 | FUSE + X11 剪贴板 | content URI；手机的文件用分享菜单发 |
 | 控制台界面 | WebView2 | WKWebView | WebKitGTK（WebCodecs 由 GStreamer 解码） | Jetpack Compose（MediaCodec 解码） |
+
+**Caps Lock 的初始状态**（`InputEvent::Locks`）：两边的 Caps Lock 本来互不相干——本机开着、被控端关着时，连上之后打出来的全是小写，本机的灯却亮着。按一下 Caps Lock 两边一起翻，所以只要开始打字之前对上这一次，之后就一直一样了：控制端在每次开始打字时（之前没按着键的第一次按键）把本机的状态说一次（`client/src/lib/input.ts` 的 `syncCaps`；浏览器只在键盘事件里给这个状态，按 Caps Lock 自己的那一下不说，免得和它一起翻的那一下叠成翻两次），Windows 被控端在自己的注入线程上读到不一样就和真按一下一样注入（`host/input/windows.rs` 的 `set_caps`，锁屏、UAC 确认框的桌面上是那个桌面自己的状态；读不出状态的桌面不再调）。macOS、Linux、Android 被控端还设不了，老版本的被控端整个跳过这个事件，给它们发也不影响打字。
 
 ## Windows 服务
 

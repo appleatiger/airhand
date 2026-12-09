@@ -217,6 +217,10 @@ export const contract = {
     {
       "pad": 1,
       "type": "gamepadRemoved"
+    },
+    {
+      "caps": true,
+      "type": "locks"
     }
   ]
 } satisfies { input: InputEvent[]; commands: Command[]; connectOptions: ConnectOptions };

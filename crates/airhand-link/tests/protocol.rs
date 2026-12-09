@@ -69,6 +69,8 @@ fn inputs() -> Vec<InputEvent> {
             right_y: -1,
         },
         InputEvent::GamepadRemoved { pad: 1 },
+        // 控制端本机的 Caps Lock 开着没有：被控端把自己的调成一样（Windows 被控端才设）
+        InputEvent::Locks { caps: true },
     ]
 }
 

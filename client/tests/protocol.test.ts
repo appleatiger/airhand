@@ -66,7 +66,10 @@ test("输入事件、命令和连接选项的 JSON 形状与 Rust 一致", () =>
   const kinds = events.map((e) => e.type);
   assert.deepEqual(kinds, [
     "mouseMove", "mouseDelta", "mouseButton", "wheel", "key", "text", "releaseAll", "touch", "system", "gamepad", "gamepadRemoved",
+    "locks",
   ]);
+  // 锁定键的状态（Caps Lock）：控制端本机开着没有
+  assert.deepEqual(events.find((e) => e.type === "locks"), { type: "locks", caps: true });
   // 手柄：gamepad.ts 拼出来的（是 0 的字段不写）补上 0 之后和 Rust 的一样
   const pad = events.find((e) => e.type === "gamepad");
   const sent = padEvent(1, { buttons: 0x1001, leftTrigger: 0, rightTrigger: 255, leftX: -32768, leftY: 32767, rightX: 0, rightY: -1 });

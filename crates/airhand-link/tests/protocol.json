@@ -216,6 +216,10 @@
     {
       "pad": 1,
       "type": "gamepadRemoved"
+    },
+    {
+      "caps": true,
+      "type": "locks"
     }
   ],
   "media": [

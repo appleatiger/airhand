@@ -55,6 +55,8 @@ const CTRL_COMMAND_SWAP = new Map([
 ]);
 const META_KEYS = new Set(["MetaLeft", "MetaRight"]);
 const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn"]);
+/** 锁定键：按一下两边一起翻（见 syncCaps） */
+const LOCK_KEYS = new Set(["CapsLock", "NumLock", "ScrollLock"]);
 /** PointerEvent.buttons 的位 → 鼠标键 */
 const BUTTON_BITS: [number, MouseButton][] = [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]];
 /** 被控端光标隐藏着、只是移动（没按键）时，持续这么久光标还是隐藏的才锁定（见文件开头） */
@@ -91,6 +93,14 @@ export function isLockShortcut(e: KeyboardEvent): boolean {
   return e.code === "KeyM" && e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey;
 }
 
+/**
+ * 这个键盘事件发生时的 Caps Lock 状态；事件给不出来时（测试里的假事件）是 `null`。
+ * 浏览器只在键盘事件里给锁定键的状态，没有别的接口（见 syncCaps）
+ */
+function capsOf(e: KeyboardEvent): boolean | null {
+  return typeof e.getModifierState === "function" ? e.getModifierState("CapsLock") : null;
+}
+
 type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void };
 
 /** 指针（屏幕坐标）在第几路画面上、在它上面的归一化坐标（0..1） */
@@ -123,6 +133,8 @@ export class RemoteInput {
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
   private buttons = 0;
+  /** 上一次告诉被控端的 Caps Lock 状态（`null`：这个会话还没说过，见 syncCaps） */
+  private caps: boolean | null = null;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -260,9 +272,12 @@ export class RemoteInput {
     this.hiddenMoveSince = null;
     this.userUnlocked = false;
     this.swallowing = false;
+    // 新会话的状态不知道：下一次按键时重新说一次（见 syncCaps）
+    this.caps = null;
     this.cancelEscHold();
     this.unlock();
   }
+
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
     this.pressed.clear();
@@ -560,6 +575,8 @@ export class RemoteInput {
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      // Caps Lock 两边一开始可能就不一样：在按下的键前面说一次（见 syncCaps）
+      this.syncCaps(e, code);
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
@@ -606,5 +623,25 @@ export class RemoteInput {
 
   private tapCaps() {
     this.enqueue([{ type: "key", code: "CapsLock", down: true }, { type: "key", code: "CapsLock", down: false }], true);
+  }
+
+  /**
+   * 把本机 Caps Lock 的状态告诉被控端（`locks`）：它把自己的调成一样。
+   *
+   * 两边的状态本来就互不相干：本机开着 Caps Lock、被控端关着，连上之后打出来的全是小写，本机的灯却亮着。
+   * 按一下 Caps Lock 两边一起翻（那一下照常当作按键发给对方），所以只要开始打字之前对上这一次，之后就一直
+   * 一样了。所以每次开始打字（之前没按着键）说一次：用户在这期间换了 Caps Lock（例如在别的程序里按的、
+   * 被控端的本机用户按的）也对得上；一句话中间不用说，状态不会自己变。
+   *
+   * 浏览器只在键盘事件里给这个状态（没有 `capsLock` 这样随时能读的属性），所以只能顺便说。按 Caps Lock
+   * 自己的那一下不说：Chromium 给的已经是翻过之后的状态，而这一下本身还没发给对方，先按它说就成了翻两次。
+   * 那一按两边本来就一起翻，不用管。
+   */
+  private syncCaps(e: KeyboardEvent, code: string) {
+    if (LOCK_KEYS.has(code)) return;
+    const caps = capsOf(e);
+    if (caps === null || (caps === this.caps && this.pressed.size > 0)) return;
+    this.caps = caps;
+    this.enqueue([{ type: "locks", caps }], true);
   }
 }

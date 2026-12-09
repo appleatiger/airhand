@@ -507,3 +507,77 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("Caps Lock 的状态在开始打字时说给被控端，按 Caps Lock 自己那一下不说", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  // 本机的 Caps Lock 状态（Chromium 只在键盘事件里给）
+  let caps = false;
+  const key = (code: string, repeat = false) => ({
+    code,
+    repeat,
+    getModifierState: (k: string) => k === "CapsLock" && caps,
+  });
+
+  // 一开始两边就不一样（本机开着、被控端关着）：本轮的第一个键前面先说一次
+  caps = true;
+  fire("keydown", key("KeyA"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: true },
+    { type: "key", code: "KeyA", down: true },
+  ]);
+
+  // 同一句话里的其他键不重复说，说了也在按键后面排队，不会插到前面
+  fire("keydown", key("KeyB"));
+  fire("keyup", { code: "KeyB" });
+  fire("keyup", { code: "KeyA" });
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyB", down: true },
+    { type: "key", code: "KeyB", down: false },
+    { type: "key", code: "KeyA", down: false },
+  ]);
+
+  // 又一轮打字（中间一直按着 Shift）：状态没变也再说一次，被控端本机用户按过 Caps Lock 也对得上
+  fire("keydown", key("ShiftLeft"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: true },
+    { type: "key", code: "ShiftLeft", down: true },
+  ]);
+
+  // Caps Lock 自己那一下只说键：两边一起翻，先按 Chromium 报的状态说就成了翻两次
+  fire("keydown", key("CapsLock"));
+  fire("keyup", { code: "CapsLock" });
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "CapsLock", down: true },
+    { type: "key", code: "CapsLock", down: false },
+  ]);
+
+  // 翻过之后按着 Shift 接着打：说的已经是本机现在的样子
+  caps = false;
+  fire("keydown", key("KeyC"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: false },
+    { type: "key", code: "KeyC", down: true },
+  ]);
+  fire("keyup", { code: "KeyC" });
+  fire("keyup", { code: "ShiftLeft" });
+  await Promise.resolve();
+  sent.length = 0;
+
+  // 新会话（断开重连）：上一个会话说的不算，重新说一次
+  input.reset();
+  fire("keydown", key("KeyD"));
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "locks", caps: false },
+    { type: "key", code: "KeyD", down: true },
+  ]);
+  input.dispose();
+});

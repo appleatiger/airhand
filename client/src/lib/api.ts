@@ -524,6 +524,8 @@ export type InputEvent =
   | { type: "wheel"; dx: number; dy: number }
   | { type: "key"; code: string; down: boolean }
   | { type: "text"; text: string }
+  /** Caps Lock 现在开着没有：被控端把自己的调成一样（见 input.ts 的 syncCaps）。只发给认得的被控端 */
+  | { type: "locks"; caps: boolean }
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
   | { type: "system"; action: SystemAction }

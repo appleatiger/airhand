@@ -9,12 +9,12 @@ use std::sync::mpsc;
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -171,6 +171,12 @@ impl WinInjector {
                     }
                     self.batch.push(key_input(k, *down));
                 }
+                // Caps Lock 现在开着没有要在注入线程上读（只有它在输入桌面上，见 [`INJECTOR`]），
+                // 所以攒着的先发出去：这个事件和它后面的事件之间不能插队
+                InputEvent::Locks { caps } => {
+                    self.flush();
+                    send(Job::Caps { on: *caps });
+                }
                 InputEvent::Text { text } => {
                     for unit in text.encode_utf16() {
                         self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
@@ -209,23 +215,102 @@ impl WinInjector {
         if self.batch.is_empty() {
             return;
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        send(Job::Input(std::mem::take(&mut self.batch)));
     }
 }
 
+/// 交给注入线程的活。每件事都在那个线程上做：`SendInput` 和读锁定键的状态都只对调用线程所在的桌面有效
+/// （见 [`crate::host::desktop`]）
+enum Job {
+    Input(Vec<INPUT>),
+    /// 把 Caps Lock 调成 `on`（[`InputEvent::Locks`]）
+    Caps {
+        on: bool,
+    },
+}
+
+fn send(job: Job) {
+    let _ = INJECTOR.send(job);
+}
+
 /// 注入线程（第一次使用时启动，随进程退出）
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
+static INJECTOR: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel::<Job>();
     std::thread::Builder::new()
         .name("airhand-input".into())
         .spawn(move || {
-            while let Ok(batch) = rx.recv() {
+            while let Ok(job) = rx.recv() {
                 crate::host::desktop::follow();
-                crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
-                });
+                match job {
+                    Job::Input(batch) => {
+                        crate::host::dpi_aware(|| unsafe {
+                            SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
+                        });
+                    }
+                    Job::Caps { on } => set_caps(on),
+                }
             }
         })
         .expect("spawn input thread");
     tx
 });
+
+/// 把 Caps Lock 调成 `on`：已经是就不动，不是就注入一下真键盘的 Caps Lock——和真按一下一样，全局状态跟着翻，
+/// 被控端键盘上的灯也变。控制端的 Caps Lock 和这里的本来就互不相干（见 [`InputEvent::Locks`]）。
+/// 同时有几个控制端时以最后说的为准：各自的 Caps Lock 不一样时，谁在打字就按谁的
+fn set_caps(on: bool) {
+    // 调用它的注入线程刚切到输入桌面（见 [`INJECTOR`]）：读到的就是这个桌面的状态——
+    // 锁屏、UAC 确认框在另一个桌面上，那边的 Caps Lock 也是它自己的
+    if caps_lock() == on {
+        return;
+    }
+    let Some(caps) = keymap::lookup("CapsLock") else {
+        return;
+    };
+    let batch = [key_input(caps, true), key_input(caps, false)];
+    unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// 这个桌面的 Caps Lock 现在开着没有
+fn caps_lock() -> bool {
+    // GetAsyncKeyState 而不是 GetKeyState：注入线程没有消息循环，GetKeyState 只反映它最后一次取消息时的样子。
+    // 最低位是锁定键的开关状态
+    unsafe { (GetAsyncKeyState(VK_CAPITAL.0 as i32) & 1) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// 真的翻本机的 Caps Lock（跑完恢复原来的样子）：`cargo test --lib caps -- --ignored`
+    #[test]
+    #[ignore]
+    fn caps_lock_changes_only_when_it_is_different() {
+        // 和注入线程一样，先切到输入桌面再读
+        crate::host::desktop::follow();
+        let before = caps_lock();
+        // 已经是这样：什么也不做
+        set_caps(before);
+        assert_eq!(caps_lock(), before);
+        set_caps(!before);
+        assert_eq!(wait_caps(!before), !before, "应该翻过来");
+        set_caps(!before);
+        assert_eq!(caps_lock(), !before, "已经是对的了，不该再翻");
+        set_caps(before);
+        assert_eq!(wait_caps(before), before, "应该翻回去");
+    }
+
+    /// 等 Caps Lock 变成 `want`：注入的按键不一定是 SendInput 返回前就处理完的
+    fn wait_caps(want: bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if caps_lock() == want {
+                return want;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        caps_lock()
+    }
+}

@@ -590,6 +590,33 @@ jobs:
             docker buildx imagetools inspect "$repo:$VERSION"
           done
 
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # 这个 fork 自己的改动说明（上游的发布说明里没有这一节），放在最前面
+      - name: Fork changes
+        run: |
+          f=docs/fork-changes.zh-CN.md
+          if [ -f "$f" ]; then
+            cat "$f" > all.md
+            echo "" >> all.md
+            cat notes.md >> all.md
+            mv all.md notes.md
+          fi
+
+      # 上游的自动说明只认 PR，这里的提交是直接推的，所以自己列一遍
+      - name: Commits
+        run: |
+          prev="$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)"
+          {
+            echo ""
+            echo "## Commits since ${prev:-the first release}"
+            echo ""
+            git log --no-merges --pretty='- %s' "${prev:+$prev..}$TAG" | head -40
+            echo ""
+          } >> notes.md
+
       # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
       - name: Publish
         run: |

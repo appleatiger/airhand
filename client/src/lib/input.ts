@@ -575,6 +575,13 @@ export class RemoteInput {
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      // Caps Lock 不转发按键，只说"想要的状态"（见 toggleCaps）：转发的话被控端按一下键翻一次，
+      // 下一次打字时补的状态再翻一次，就成了按两下才生效
+      if (code === "CapsLock" && !IS_MAC) {
+        this.swallowed.add(code);
+        if (!e.repeat) this.toggleCaps(e);
+        return;
+      }
       // Caps Lock 两边一开始可能就不一样：在按下的键前面说一次（见 syncCaps）
       this.syncCaps(e, code);
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
@@ -626,6 +633,21 @@ export class RemoteInput {
   }
 
   /**
+   * Windows 控制端按 Caps Lock：不转发按键，只说"想要的状态"（`locks`），被控端自己比较，一样就不动。
+   *
+   * 转发按键会有两处都在翻：这一下被控端翻一次，下一次普通键之前 `syncCaps` 补的状态再翻一次，
+   * 结果就是要按两下才切过去（现场实测）。
+   *
+   * Chromium 在 Caps Lock 的 keydown 里报的还是翻之前的状态，所以想要的是它的反面；万一某个平台报的是
+   * 翻之后的，下一条普通键来时 `syncCaps` 会拿本机真实状态再对一次，最多错一个字符
+   */
+  private toggleCaps(e: KeyboardEvent) {
+    const before = capsOf(e) ?? this.caps ?? false;
+    this.caps = !before;
+    this.enqueue([{ type: "locks", caps: !before }], true);
+  }
+
+  /**
    * 把本机 Caps Lock 的状态告诉被控端（`locks`）：它把自己的调成一样。
    *
    * 两边的状态本来就互不相干：本机开着 Caps Lock、被控端关着，连上之后打出来的全是小写，本机的灯却亮着。
@@ -634,8 +656,7 @@ export class RemoteInput {
    * 被控端的本机用户按的）也对得上；一句话中间不用说，状态不会自己变。
    *
    * 浏览器只在键盘事件里给这个状态（没有 `capsLock` 这样随时能读的属性），所以只能顺便说。按 Caps Lock
-   * 自己的那一下不说：Chromium 给的已经是翻过之后的状态，而这一下本身还没发给对方，先按它说就成了翻两次。
-   * 那一按两边本来就一起翻，不用管。
+   * 自己的那一下不走这里：那个键直接按"想要的状态"发 `locks`（见 `toggleCaps`），不转发按键。
    */
   private syncCaps(e: KeyboardEvent, code: string) {
     if (LOCK_KEYS.has(code)) return;

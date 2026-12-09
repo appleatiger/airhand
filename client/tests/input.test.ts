@@ -549,23 +549,18 @@ test("Caps Lock 的状态在开始打字时说给被控端，按 Caps Lock 自�
     { type: "key", code: "ShiftLeft", down: true },
   ]);
 
-  // Caps Lock 自己那一下只说键：两边一起翻，先按 Chromium 报的状态说就成了翻两次
+  // Caps Lock 自己那一下不转发按键，只说"想要的状态"：被控端自己比较、翻一次。
+  // 转发按键的话，这一下翻一次、下一次打字补的状态又翻一次，就成了按两下才生效
   fire("keydown", key("CapsLock"));
   fire("keyup", { code: "CapsLock" });
   await Promise.resolve();
-  assert.deepEqual(sent.splice(0), [
-    { type: "key", code: "CapsLock", down: true },
-    { type: "key", code: "CapsLock", down: false },
-  ]);
+  assert.deepEqual(sent.splice(0), [{ type: "locks", caps: false }]);
 
-  // 翻过之后按着 Shift 接着打：说的已经是本机现在的样子
+  // 翻过之后按着 Shift 接着打：那一下已经说过了（`toggleCaps`），一轮里不用重说
   caps = false;
   fire("keydown", key("KeyC"));
   await Promise.resolve();
-  assert.deepEqual(sent.splice(0), [
-    { type: "locks", caps: false },
-    { type: "key", code: "KeyC", down: true },
-  ]);
+  assert.deepEqual(sent.splice(0), [{ type: "key", code: "KeyC", down: true }]);
   fire("keyup", { code: "KeyC" });
   fire("keyup", { code: "ShiftLeft" });
   await Promise.resolve();

@@ -98,7 +98,9 @@ pub fn note(msg: impl AsRef<str>) {
     else {
         return;
     };
-    let _ = writeln!(f, "{} {}", utc_now(), msg.as_ref());
+    // 整行先拼好再写一次：几个线程同时写的时候，分几次写会把行搅在一起
+    let line = format!("{} {}\n", utc_now(), msg.as_ref());
+    let _ = f.write_all(line.as_bytes());
 }
 
 /// `YYYY-MM-DD HH:MM:SSZ`（UTC）。就为日志用，不引时间库

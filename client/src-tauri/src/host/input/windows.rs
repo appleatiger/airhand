@@ -160,6 +160,13 @@ impl WinInjector {
                     }
                 }
                 InputEvent::Key { code, down } => {
+                    // 诊断用：控制端到底有没有把 Caps Lock 那一下转过来（见 `set_caps`）
+                    if code == "CapsLock" {
+                        crate::host::virtual_display::note(format!(
+                            "key: CapsLock down={down} (host now {})",
+                            caps_lock()
+                        ));
+                    }
                     let Some(k) = keymap::lookup(code) else {
                         continue;
                     };
@@ -261,7 +268,11 @@ static INJECTOR: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
 fn set_caps(on: bool) {
     // 调用它的注入线程刚切到输入桌面（见 [`INJECTOR`]）：读到的就是这个桌面的状态——
     // 锁屏、UAC 确认框在另一个桌面上，那边的 Caps Lock 也是它自己的
-    if caps_lock() == on {
+    let current = caps_lock();
+    if current == on {
+        crate::host::virtual_display::note(format!(
+            "caps: want={on}, already {current}, nothing to do"
+        ));
         return;
     }
     let Some(caps) = keymap::lookup("CapsLock") else {
@@ -269,6 +280,10 @@ fn set_caps(on: bool) {
     };
     let batch = [key_input(caps, true), key_input(caps, false)];
     unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+    crate::host::virtual_display::note(format!(
+        "caps: want={on}, was {current}, toggled -> {}",
+        caps_lock()
+    ));
 }
 
 /// 这个桌面的 Caps Lock 现在开着没有

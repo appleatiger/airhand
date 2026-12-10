@@ -48,6 +48,12 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+  # 标签推送偶尔不触发（这个 fork 上遇到过），留一个手动入口：填版本号，用已有的 tag 编
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要编译的版本号，不带 v（例：0.4.3-rc.95），tag 要已经存在"
+        required: true
 
 permissions:
   contents: read
@@ -80,11 +86,17 @@ jobs:
       registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Parse tag, check variables
         id: meta
         run: |
-          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="v${{ inputs.version }}"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
           # 只认 rc：Android 的 versionCode 按这个规则算（android/app/build.gradle.kts）
           if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
             echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
@@ -188,7 +200,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
       REGISTRY: ${{ needs.prepare.outputs.registry }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:

@@ -541,13 +541,11 @@ test("Caps Lock 的状态在开始打字时说给被控端，按 Caps Lock 自�
     { type: "key", code: "KeyA", down: false },
   ]);
 
-  // 又一轮打字（中间一直按着 Shift）：状态没变也再说一次，被控端本机用户按过 Caps Lock 也对得上
+  // 状态没变就什么都不说：多说一次，被控端（读不准自己注入过的状态）就多翻一次，
+  // 实测会表现成"开着 Caps Lock 打字，大小写交替"
   fire("keydown", key("ShiftLeft"));
   await Promise.resolve();
-  assert.deepEqual(sent.splice(0), [
-    { type: "locks", caps: true },
-    { type: "key", code: "ShiftLeft", down: true },
-  ]);
+  assert.deepEqual(sent.splice(0), [{ type: "key", code: "ShiftLeft", down: true }]);
 
   // Caps Lock 自己那一下不转发按键，只说"想要的状态"：被控端自己比较、翻一次。
   // 转发按键的话，这一下翻一次、下一次打字补的状态又翻一次，就成了按两下才生效

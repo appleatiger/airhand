@@ -661,7 +661,9 @@ export class RemoteInput {
   private syncCaps(e: KeyboardEvent, code: string) {
     if (LOCK_KEYS.has(code)) return;
     const caps = capsOf(e);
-    if (caps === null || (caps === this.caps && this.pressed.size > 0)) return;
+    // 状态没变就不说。以前"每轮打字开头都再说一次"，看着保险，但被控端对自己注入过的状态读不准，
+    // 每说一次就多翻一次，按一下翻一次（实测表现为大小写交替）。要改被控端状态只能靠按 Caps Lock 那一下
+    if (caps === null || caps === this.caps) return;
     this.caps = caps;
     this.enqueue([{ type: "locks", caps }], true);
   }

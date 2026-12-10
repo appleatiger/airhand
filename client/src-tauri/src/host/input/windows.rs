@@ -267,8 +267,10 @@ static INJECTOR: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
 /// 同时有几个控制端时以最后说的为准：各自的 Caps Lock 不一样时，谁在打字就按谁的
 fn set_caps(on: bool) {
     // 调用它的注入线程刚切到输入桌面（见 [`INJECTOR`]）：读到的就是这个桌面的状态——
-    // 锁屏、UAC 确认框在另一个桌面上，那边的 Caps Lock 也是它自己的
-    let current = caps_lock();
+    // 锁屏、UAC 确认框在另一个桌面上，那边的 Caps Lock 也是它自己的。
+    // 注入过的状态 `caps_lock()` 读不准，所以只拿它打底（见 [`CAPS_SHADOW`]）
+    let mut shadow = CAPS_SHADOW.lock().unwrap_or_else(|e| e.into_inner());
+    let current = *shadow.get_or_insert_with(caps_lock);
     if current == on {
         crate::host::virtual_display::note(format!(
             "caps: want={on}, already {current}, nothing to do"
@@ -280,9 +282,10 @@ fn set_caps(on: bool) {
     };
     let batch = [key_input(caps, true), key_input(caps, false)];
     unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+    *shadow = Some(on);
     crate::host::virtual_display::note(format!(
-        "caps: want={on}, was {current}, toggled -> {}",
-        caps_lock()
+        "caps: want={on}, was {current}, toggled (now {})",
+        shadow.unwrap_or(on)
     ));
 }
 
@@ -292,6 +295,16 @@ fn caps_lock() -> bool {
     // 最低位是锁定键的开关状态
     unsafe { (GetAsyncKeyState(VK_CAPITAL.0 as i32) & 1) != 0 }
 }
+
+/// 自己记着 Caps Lock 该是什么状态。
+///
+/// `caps_lock()` 对**注入**的 Caps Lock 不可靠：实测（2026-12-10 的 agent.log）每次都是
+/// `want=true, was false, toggled -> true`——注入明明生效了（远端打字大小写确实翻了），读回来还是 false。
+/// 拿它判断"是不是已经一样"，就会每次按键都再翻一遍，表现出来的就是大小写交替。
+///
+/// 所以第一次用读到的值打底，之后只信自己翻过的那几下（本机用户自己按 Caps Lock 时会对不上，
+/// 控制端每次按 Caps Lock 都会重新对齐一次）
+static CAPS_SHADOW: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 mod tests {

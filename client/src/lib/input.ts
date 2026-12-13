@@ -57,6 +57,14 @@ const CTRL_COMMAND_SWAP = new Map([
 ]);
 const META_KEYS = new Set(["MetaLeft", "MetaRight"]);
 const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn"]);
+const LOCK_KEYS = new Set(["CapsLock", "NumLock", "ScrollLock"]);
+/**
+ * 这个键盘事件发生时的 Caps Lock 状态；事件给不出来时（测试里的假事件）是 `null`。
+ * 浏览器只在键盘事件里给锁定键的状态，没有别的接口（见 `syncCaps`）
+ */
+function capsOf(e: KeyboardEvent): boolean | null {
+  return typeof e.getModifierState === "function" ? e.getModifierState("CapsLock") : null;
+}
 /** PointerEvent.buttons 的位 → 鼠标键 */
 const BUTTON_BITS: [number, MouseButton][] = [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]];
 /** 被控端光标隐藏着、只是移动（没按键）时，持续这么久光标还是隐藏的才锁定（见文件开头） */
@@ -125,6 +133,13 @@ export class RemoteInput {
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
   private buttons = 0;
+  /** 上一次告诉被控端的 Caps Lock 状态（`null`：这个会话还没说过，见 `syncCaps`） */
+  private caps: boolean | null = null;
+  /**
+   * 被控端能不能按本机的锁定键状态调整自己（`HostHello.locks`）。不能时照旧把 Caps Lock 当按键发过去，
+   * 老被控端和它本机的状态对不对得上就不管了——那边本来就没有这个能力
+   */
+  locksSupported = false;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -256,6 +271,8 @@ export class RemoteInput {
     this.pressed.clear();
     this.swallowed.clear();
     this.buttons = 0;
+    // 新会话的状态不知道：下一次按键时重新说一次（见 syncCaps）
+    this.caps = null;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
     this.frac = { x: 0, y: 0 };
@@ -579,6 +596,13 @@ export class RemoteInput {
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      // 对方认这个状态：Caps Lock 不转发按键，只说"想要的状态"（见 toggleCaps）。
+      // 转发的话被控端自己翻一次、补的状态再翻一次，就成了按两下才生效
+      if (code === "CapsLock" && !IS_MAC && this.locksSupported) {
+        this.swallowed.add(code);
+        if (!e.repeat) this.toggleCaps(e);
+        return;
+      }
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
@@ -597,6 +621,8 @@ export class RemoteInput {
       }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
       if (e.repeat && !this.pressed.has(code)) return;
+      // 两边一开始可能就不一样（本机开着、被控端关着）：在按下的键前面说一次（见 syncCaps）
+      this.syncCaps(e, code);
       this.pressed.add(code);
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
@@ -625,5 +651,31 @@ export class RemoteInput {
 
   private tapCaps() {
     this.enqueue([{ type: "key", code: "CapsLock", down: true }, { type: "key", code: "CapsLock", down: false }], true);
+  }
+
+  /**
+   * 被控端认这个状态时按 Caps Lock：不转发按键，只说"想要的状态"（`locks`），被控端自己比较，一样就不动。
+   *
+   * Chromium 在 Caps Lock 的 keydown 里报的还是翻之前的状态，所以想要的是它的反面；万一某个平台报的是
+   * 翻之后的，下一条普通键来时 `syncCaps` 会拿本机真实状态再对一次
+   */
+  private toggleCaps(e: KeyboardEvent) {
+    const before = capsOf(e) ?? this.caps ?? false;
+    this.caps = !before;
+    this.enqueue([{ type: "locks", caps: !before }], true);
+  }
+
+  /**
+   * 把本机 Caps Lock 的状态告诉被控端（`locks`）：它把自己的调成一样。
+   *
+   * 两边的状态本来就互不相干：本机开着 Caps Lock、被控端关着，连上之后打出来的全是小写，本机的灯却亮着。
+   * 只在状态真的变了、或者这个会话还没说过时发——重复发会被"被控端读不准自己注入过的状态"放大成每按一下就翻一次
+   */
+  private syncCaps(e: KeyboardEvent, code: string) {
+    if (!this.locksSupported || LOCK_KEYS.has(code)) return;
+    const caps = capsOf(e);
+    if (caps === null || caps === this.caps) return;
+    this.caps = caps;
+    this.enqueue([{ type: "locks", caps }], true);
   }
 }

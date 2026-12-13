@@ -348,6 +348,48 @@ pub fn join(session_id: u64) -> Lease {
     Lease { session_id }
 }
 
+/// 会话开始时没有显示器：直接启用一次虚拟显示器，不等管理线程。
+///
+/// 补屏本来只由管理线程负责。它正常退出时会清掉 `running`，但 panic 时不会——标志留在 true，
+/// 之后再也不会启动新线程，会话这边只能干等到 [`APPEAR_WAIT`] 超时、报"没有显示器"，谁也不会再去试。
+/// 会话自己启用一次就绕开了这个"线程还活着吗"的问题；管理线程还在时它已经在做同样的事，重复无害。
+///
+/// 已经启用着、或者这台本来就用不了虚拟显示器时什么也不做。返回"现在该有画面了"
+pub fn ensure() -> bool {
+    #[cfg(not(windows))]
+    {
+        false
+    }
+    #[cfg(windows)]
+    {
+        if !device::usable() {
+            tracing::info!("the virtual display isn't usable in this process");
+            return false;
+        }
+        match device::enabled() {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("can't read the virtual display state: {e:#}"),
+        }
+        let mode = topology::primary_mode().unwrap_or_default();
+        if let Err(e) = device::write_settings(mode) {
+            tracing::warn!("can't write the virtual display settings: {e:#}");
+        }
+        match device::set_enabled(true) {
+            Ok(()) => {
+                tracing::info!("enabled the virtual display from the session");
+                HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
+                HUB.wants.lock().unwrap().poke();
+                true
+            }
+            Err(e) => {
+                tracing::warn!("can't enable the virtual display: {e:#}");
+                false
+            }
+        }
+    }
+}
+
 impl Lease {
     /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
     pub fn set_privacy(&self, on: bool) {

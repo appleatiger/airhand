@@ -91,6 +91,52 @@ const SESSION_LINGER: Duration = Duration::from_secs(30);
 /// 会话开始时没有显示器：最多等虚拟显示器这么久
 pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
 
+/// 往 `C:/ProgramData/Airhand/VirtualDisplay/agent.log` 记一行。
+///
+/// 这个模块的问题出在服务里，Windows 没有别的地方能看到它（服务没有事件日志，tracing 的输出也没人收）。
+/// 只记关键几步，不刷屏；写不了就算了，不影响功能
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn note(msg: impl AsRef<str>) {
+    use std::io::Write;
+    let dir = std::path::Path::new(r"C:\ProgramData\Airhand\VirtualDisplay");
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("agent.log"))
+    else {
+        return;
+    };
+    // 整行先拼好再写一次：几个线程同时写的时候，分几次写会把行搅在一起
+    let line = format!("{} {}\n", utc_now(), msg.as_ref());
+    let _ = f.write_all(line.as_bytes());
+}
+
+/// `YYYY-MM-DD HH:MM:SSZ`（UTC）。就为日志用，不引时间库
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant 的 civil_from_days
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 /// 一个显示模式：虚拟显示器用和本机主显示器一样的（控制端看到的画面大小不变）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -507,6 +553,55 @@ pub fn join(session_id: u64) -> Lease {
     publish(&w);
     w.poke();
     Lease { session_id }
+}
+
+/// 会话开始时没有显示器：直接启用一次虚拟显示器，不等管理线程。
+///
+/// 补屏本来只由管理线程负责。它正常退出时会清掉 `running`，但 panic 时不会——标志留在 true，
+/// 之后再也不会启动新线程，会话这边只能干等到 [`APPEAR_WAIT`] 超时、报"没有显示器"，谁也不会再去试。
+/// 会话自己启用一次就绕开了这个"线程还活着吗"的问题；管理线程还在时它已经在做同样的事，重复无害。
+///
+/// 已经启用着、或者这台本来就用不了虚拟显示器时什么也不做。返回"现在该有画面了"
+pub fn ensure() -> bool {
+    #[cfg(not(windows))]
+    {
+        false
+    }
+    #[cfg(windows)]
+    {
+        if !device::usable() {
+            tracing::info!("the virtual display isn't usable in this process");
+            return false;
+        }
+        match device::enabled() {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("can't read the virtual display state: {e:#}"),
+        }
+        let mode = topology::primary_mode().unwrap_or_default();
+        let gpu = gpu::render_gpu().unwrap_or_else(|e| {
+            tracing::warn!("can't select the virtual display GPU ({e:#}), using the driver's default");
+            gpu::DEFAULT.to_owned()
+        });
+        if let Err(e) = device::write_settings(mode, &gpu) {
+            tracing::warn!("can't write the virtual display settings: {e:#}");
+            note(format!("ensure: can't write the settings: {e:#}"));
+        }
+        match device::set_enabled(true) {
+            Ok(()) => {
+                tracing::info!("enabled the virtual display from the session");
+                note("ensure: enabled the virtual display directly");
+                HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
+                HUB.wants.lock().unwrap().poke();
+                true
+            }
+            Err(e) => {
+                tracing::warn!("can't enable the virtual display: {e:#}");
+                note(format!("ensure: enabling failed: {e:#}"));
+                false
+            }
+        }
+    }
 }
 
 impl Lease {

@@ -801,6 +801,10 @@ pub struct HostHello {
     /// 只能看一个
     #[cbor(n(10), default)]
     pub streams: u8,
+    /// 能按控制端的锁定键状态调整自己（[`InputEvent::Locks`]）。目前只有 Windows 被控端是 true；
+    /// 为 false 时控制端照旧把 Caps Lock 那一下当普通按键发过去
+    #[cbor(n(11), default)]
+    pub locks: bool,
 }
 
 impl HostHello {
@@ -1360,6 +1364,15 @@ pub enum InputEvent {
         #[n(0)]
         pad: u8,
     },
+    /// 锁定键现在的状态：控制端本机的 Caps Lock 开着没有。只发给在 [`HostHello::locks`] 里说是的被控端。
+    ///
+    /// 两边的状态本来就互不相干：本机开着 Caps Lock、被控端关着，连上之后打出来的全是小写，本机的灯却亮着。
+    /// 状态变了才发；按 Caps Lock 时只发这个、不转发按键——转发的话被控端自己翻一次、这里再翻一次
+    #[n(11)]
+    Locks {
+        #[n(0)]
+        caps: bool,
+    },
 }
 
 impl InputEvent {
@@ -1632,12 +1645,14 @@ mod tests {
             actions: vec![SystemAction::Unknown(40), SystemAction::Home],
             shown: vec![0],
             streams: 9,
+            locks: true,
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&hello).unwrap()).unwrap();
         assert_eq!(back.codecs, hello.codecs);
         assert_eq!(back.platform.or_linux(), Platform::Linux);
         assert_eq!(back.actions, hello.actions);
         assert!(back.touch);
+        assert!(back.locks);
         assert_eq!(back.shown, [0]);
         // 最多几路不超过本端的上限；不说（0）就是只能看一个
         assert_eq!(back.max_streams(), crate::MAX_STREAMS);

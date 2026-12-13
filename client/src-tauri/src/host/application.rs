@@ -233,6 +233,7 @@ impl Platform for Application {
             current_display: 0,
             shown: vec![],
             streams: 1,
+            locks: false,
             codecs,
             touch: false,
             actions: vec![],

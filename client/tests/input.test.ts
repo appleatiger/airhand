@@ -577,3 +577,50 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("被控端说支持时 Caps Lock 只说状态，不支持时照旧当按键发", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  let caps = false;
+  const key = (code: string) => ({
+    code,
+    getModifierState: (k: string) => k === "CapsLock" && caps,
+  });
+
+  // 老被控端（不支持）：照旧把 Caps Lock 当普通按键发，也不发 locks
+  fire("keydown", key("CapsLock"));
+  fire("keyup", { code: "CapsLock" });
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "CapsLock", down: true },
+    { type: "key", code: "CapsLock", down: false },
+  ]);
+
+  // 说支持了：第一个普通键前面说一次状态，按 Caps Lock 只说"想要的状态"
+  input.locksSupported = true;
+  caps = true;
+  fire("keydown", key("KeyA"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: true },
+    { type: "key", code: "KeyA", down: true },
+  ]);
+
+  fire("keyup", { code: "KeyA" });
+  fire("keydown", key("CapsLock"));
+  fire("keyup", { code: "CapsLock" });
+  caps = false;
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyA", down: false },
+    { type: "locks", caps: false },
+  ]);
+
+  // 状态没变就不再重复说（重复会被被控端放大成每按一下就翻一次）
+  fire("keydown", key("KeyB"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [{ type: "key", code: "KeyB", down: true }]);
+  input.dispose();
+});

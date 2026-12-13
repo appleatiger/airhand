@@ -19,7 +19,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
+    GetAsyncKeyState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -240,6 +241,12 @@ impl WinInjector {
                         ));
                     }
                 }
+                // 锁定键的状态要在注入线程上设（只有它在输入桌面上），攒着的先发出去：
+                // 这个事件和它后面的事件之间不能插队
+                InputEvent::Locks { caps } => {
+                    flush(&shared.device, &mut self.batch);
+                    set_caps(*caps, &shared.device, allow_usb);
+                }
                 // HID 只能表示物理键；输入法提交的文字不能按某种键盘布局猜成按键。
                 InputEvent::Text { text } => {
                     for unit in text.encode_utf16() {
@@ -286,6 +293,38 @@ fn flush(device: &KeyboardMouse, batch: &mut Vec<INPUT>) {
         });
         batch.clear();
     }
+}
+
+/// 自己记着 Caps Lock 该是什么状态。
+///
+/// `GetAsyncKeyState` 对**注入**的 Caps Lock 不可靠（实测注入生效了、读回来还是旧值），拿它判断
+/// "是不是已经一样"会每次按键都再翻一遍。所以第一次用读到的值打底，之后只信自己翻过的那几下
+static CAPS_SHADOW: Mutex<Option<bool>> = Mutex::new(None);
+
+/// 这个桌面的 Caps Lock 现在开着没有（只用来给影子状态打底）
+fn caps_lock() -> bool {
+    unsafe { (GetAsyncKeyState(VK_CAPITAL.0 as i32) & 1) != 0 }
+}
+
+/// 把 Caps Lock 调成 `on`：已经是就不动，不是就按一下真键盘的 Caps Lock——和真按一下一样，
+/// 全局状态跟着翻，被控端键盘上的灯也变。控制端的 Caps Lock 和这里的本来就互不相干
+/// （见 [`InputEvent::Locks`]）。
+fn set_caps(on: bool, device: &KeyboardMouse, allow_usb: bool) {
+    let mut shadow = CAPS_SHADOW.lock().unwrap_or_else(|e| e.into_inner());
+    let current = *shadow.get_or_insert_with(caps_lock);
+    if current == on {
+        return;
+    }
+    let Some(k) = keymap::lookup("CapsLock") else {
+        return;
+    };
+    // HID 键盘优先：和真的插一把键盘一样，锁定状态和灯都跟着变
+    let done = allow_usb && k.hid.is_some_and(|h| device.key(h, true) && device.key(h, false));
+    if !done {
+        let batch = [Control::Key(k).fallback(true), Control::Key(k).fallback(false)];
+        unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+    }
+    *shadow = Some(on);
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {

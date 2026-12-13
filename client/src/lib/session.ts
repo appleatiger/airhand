@@ -704,6 +704,8 @@ export class RemoteSession implements GamepadTarget {
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios" && !this.viewOnly) this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;
+        // 被控端能不能按本机的 Caps Lock 状态调整自己（老版本不支持，照旧把那个键当普通按键发）
+        for (const input of this.inputs) input.locksSupported = ev.locks === true;
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         if (!this.application) this.setShown(ev.displays, ev.current, ev.shown);
         this.hostCodecs = ev.codecs;

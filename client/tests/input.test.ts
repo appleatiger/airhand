@@ -507,3 +507,57 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
   assert.equal(input.locked, true);
   input.dispose();
 });
+
+test("Caps Lock 的状态在开始打字时说给被控端，按它自己那一下只说状态", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  // 本机的 Caps Lock 状态（Chromium 只在键盘事件里给）
+  let caps = false;
+  const key = (code: string, repeat = false) => ({
+    code,
+    repeat,
+    getModifierState: (k: string) => k === "CapsLock" && caps,
+  });
+
+  // 一开始两边就不一样（本机开着、被控端关着）：第一个键前面先说一次
+  caps = true;
+  fire("keydown", key("KeyA"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: true },
+    { type: "key", code: "KeyA", down: true },
+  ]);
+
+  // 状态没变就不说：被控端读不准自己注入过的状态，多说一次就多翻一次
+  fire("keyup", { code: "KeyA" });
+  fire("keydown", key("KeyB"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyA", down: false },
+    { type: "key", code: "KeyB", down: true },
+  ]);
+
+  // 按 Caps Lock 本身：不转发按键，只说"想要的状态"（翻过来之后的）
+  fire("keyup", { code: "KeyB" });
+  fire("keydown", key("CapsLock"));
+  fire("keyup", { code: "CapsLock" });
+  // 浏览器在 keyup 之后才真的翻过去（keydown 里报的还是原来的状态）
+  caps = false;
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyB", down: false },
+    { type: "locks", caps: false },
+  ]);
+
+  // 新会话（断开重连）：上一个会话说的不算，重新说一次
+  input.reset();
+  fire("keydown", key("KeyC"));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "locks", caps: false },
+    { type: "key", code: "KeyC", down: true },
+  ]);
+  input.dispose();
+});

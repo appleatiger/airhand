@@ -266,6 +266,8 @@ pub enum SessionEvent {
         platform: Platform,
         touch: bool,
         actions: Vec<SystemAction>,
+        /// 被控端能按控制端的锁定键状态调整自己（见 [`airhand_proto::session::HostHello::locks`]）
+        locks: bool,
     },
     /// 第 `stream` 路画面的编码器（重新）建好了
     Encoder {
@@ -828,6 +830,7 @@ pub(super) async fn run(
                         platform: h.platform.or_linux(),
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
+                        locks: h.locks,
                     });
                 }
                 HostMsg::Applications {
@@ -1598,6 +1601,7 @@ mod tests {
             platform: Platform::Android,
             touch: true,
             actions: vec![SystemAction::Back, SystemAction::QuickSettings],
+            locks: false,
         };
         let v = serde_json::to_value(&h).unwrap();
         assert_eq!(v["platform"], json!("android"));

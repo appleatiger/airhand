@@ -597,6 +597,8 @@ export type SessionEvent =
       touch: boolean;
       /** 支持的系统操作 */
       actions: SystemAction[];
+      /** 能按控制端的锁定键状态调整自己（见 InputEvent 的 locks） */
+      locks: boolean;
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
   | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
@@ -667,6 +669,8 @@ export type InputEvent =
   | { type: "mouseButton"; button: MouseButton; down: boolean }
   | { type: "wheel"; dx: number; dy: number }
   | { type: "key"; code: string; down: boolean }
+  /** Caps Lock 现在开着没有：被控端把自己的调成一样（只在对方说支持时才发，见 input.ts 的 syncCaps） */
+  | { type: "locks"; caps: boolean }
   | { type: "text"; text: string }
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }

@@ -475,6 +475,11 @@ pub struct DxgiCapturer {
     shape_buf: Vec<u8>,
     /// 桌面复制上一次报告的硬件光标是否可见（不可见时每一帧都用 [`software_cursor`] 再看一次）
     hw_cursor: bool,
+    /// 这块是 Airhand 的虚拟显示器：26.12.x 的驱动在它上面把 `PointerPosition.Visible` 一直报成 true（#393），
+    /// 但画面里已经有系统画好的光标。虚拟屏没有独立的硬件光标层，每帧都用 [`software_cursor`] 判一次
+    virtual_screen: bool,
+    /// 上一次报出去的光标可见性（虚拟屏上判断值有没有变，免得每帧都重画带光标的画面）
+    cursor_visibility: CursorVisibility,
     /// 这块显示器在桌面上的范围（物理像素）
     desktop: RECT,
     /// 显示器的旋转方向（旋转方向变了桌面复制会中断，重新打开时更新）
@@ -582,6 +587,13 @@ impl DxgiCapturer {
                 first: true,
                 shape_buf: Vec::new(),
                 hw_cursor: true,
+                virtual_screen: {
+                    let device_name: String = String::from_utf16_lossy(&o.desc.DeviceName)
+                        .trim_end_matches(char::from(0))
+                        .to_string();
+                    crate::host::virtual_display::is_virtual_gdi(&device_name)
+                },
+                cursor_visibility: CursorVisibility::Shown,
                 desktop: o.desc.DesktopCoordinates,
                 rotation,
                 pointer: Pointer::default(),
@@ -675,27 +687,40 @@ impl Capturer for DxgiCapturer {
         // 这期间每一帧都再看一次，软件光标期间程序隐藏了光标（画面会变）也能发现
         // 带光标的画面要不要重画：光标动了、出现 / 隐藏了、换了形状
         let mut pointer_changed = false;
-        if info.LastMouseUpdateTime != 0 {
-            self.hw_cursor = info.PointerPosition.Visible.as_bool();
-            let pos = (
-                info.PointerPosition.Position.x,
-                info.PointerPosition.Position.y,
-            );
-            pointer_changed = self.hw_cursor != self.pointer.visible
-                || (self.hw_cursor && pos != self.pointer.pos);
-            self.pointer.visible = self.hw_cursor;
-            self.pointer.pos = pos;
-        }
-        if info.LastMouseUpdateTime != 0 || !self.hw_cursor {
-            let visibility = if self.hw_cursor {
-                CursorVisibility::Shown
-            } else {
-                software_cursor(&self.desktop)
-            };
+        if self.virtual_screen {
+            // 虚拟屏：可见性每帧都靠 GetCursorInfo（保留 Hidden / InFrame / Shown 的区分），而且不再往画面里
+            // 叠一层硬件光标（画面里已经有了，再叠一次或者再报 Shown 都会变成两个光标）
+            let visibility = software_cursor(&self.desktop);
+            pointer_changed = self.pointer.visible || visibility != self.cursor_visibility;
+            self.hw_cursor = false;
+            self.pointer.visible = false;
+            self.cursor_visibility = visibility;
             update.cursor_visibility = Some(visibility);
-            // 硬件光标不在这块显示器上、显示着：它在别的显示器上（见 software_cursor）。同时看好几个显示器时
-            // 这块显示器报的不算数（见 CursorSnapshot::here）
-            update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
+            update.cursor_here = Some(visibility != CursorVisibility::Shown);
+        } else {
+            if info.LastMouseUpdateTime != 0 {
+                self.hw_cursor = info.PointerPosition.Visible.as_bool();
+                let pos = (
+                    info.PointerPosition.Position.x,
+                    info.PointerPosition.Position.y,
+                );
+                pointer_changed = self.hw_cursor != self.pointer.visible
+                    || (self.hw_cursor && pos != self.pointer.pos);
+                self.pointer.visible = self.hw_cursor;
+                self.pointer.pos = pos;
+            }
+            if info.LastMouseUpdateTime != 0 || !self.hw_cursor {
+                let visibility = if self.hw_cursor {
+                    CursorVisibility::Shown
+                } else {
+                    software_cursor(&self.desktop)
+                };
+                self.cursor_visibility = visibility;
+                update.cursor_visibility = Some(visibility);
+                // 硬件光标不在这块显示器上、显示着：它在别的显示器上（见 software_cursor）。同时看好几个显示器时
+                // 这块显示器报的不算数（见 CursorSnapshot::here）
+                update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
+            }
         }
         if info.PointerShapeBufferSize > 0 {
             update.cursor_shape = self.pointer_shape(info.PointerShapeBufferSize);

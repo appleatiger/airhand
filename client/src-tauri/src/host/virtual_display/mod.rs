@@ -880,6 +880,14 @@ pub fn pixels(id: u32) -> Option<(u32, u32)> {
     mac::pixels(id)
 }
 
+/// 这块 GDI 显示器（`DISPLAY5`）是不是 Airhand 建的虚拟显示器（Windows 上给采集用）
+#[cfg(windows)]
+pub fn is_virtual_gdi(device_name: &str) -> bool {
+    topology::virtual_gdi_names()
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(device_name))
+}
+
 /// 补屏的虚拟显示器的模式变过就加一（macOS，见 [`mac`]）：在这之前打开的、采集它的流要重新打开
 #[cfg(target_os = "macos")]
 pub fn mode_generation() -> u64 {

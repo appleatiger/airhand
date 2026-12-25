@@ -152,6 +152,27 @@ impl Displays {
     }
 }
 
+/// 当前桌面上的 Airhand 虚拟显示器对应的 GDI 名字（例如 `DISPLAY5`）。
+///
+/// 给采集用：26.12.x 的 MttVDD 在虚拟屏上把 `PointerPosition.Visible` 一直报成 true，而光标其实由系统画在画面里；
+/// 采集那边按这个名单改成每帧走软件光标判定（见 `dxgi`）
+pub(super) fn virtual_gdi_names() -> Vec<String> {
+    let Ok(cfg) = query(QDC_ONLY_ACTIVE_PATHS) else {
+        return Vec::new();
+    };
+    let mut displays = Displays::new();
+    let mut names: Vec<String> = Vec::new();
+    for p in cfg.paths.iter().filter(|p| active(p)) {
+        if displays.is_virtual(p)
+            && let Some(name) = source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
 fn active(p: &DISPLAYCONFIG_PATH_INFO) -> bool {
     p.flags & DISPLAYCONFIG_PATH_ACTIVE != 0
 }
